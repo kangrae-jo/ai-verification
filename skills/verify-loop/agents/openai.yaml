@@ -1,0 +1,5 @@
+interface:
+  display_name: "검증 루프"
+  short_description: "AI가 만든 코드와 테스트를 되돌리기 검증과 독립 검토로 확인한다"
+policy:
+  allow_implicit_invocation: false
