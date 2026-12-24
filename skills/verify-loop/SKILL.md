@@ -19,6 +19,7 @@ disable-model-invocation: true
   "test_command": "python3 -m unittest -v {test}",
   "suite_command": "python3 -m unittest -v",
   "ran_pattern": "Ran [1-9]\\d* test",
+  "passed_pattern": "\\({test}\\) \\.\\.\\. ok",
   "test_paths": ["tests/*"],
   "forbidden_paths": ["migrations/*"],
   "timeout_seconds": 600
@@ -30,6 +31,7 @@ disable-model-invocation: true
 | `test_command` | 테스트 하나를 실행하는 명령. `{test}`에 기준 파일의 `test` 값이 들어간다. 캐시된 결과를 쓰지 않고 매번 실행해야 한다. |
 | `suite_command` | 기존 테스트 전체를 실행하는 명령 |
 | `ran_pattern` | 테스트가 실제로 실행됐을 때만 출력에 나오는 정규식. 성공과 실패 모두에서 나와야 한다. |
+| `passed_pattern` | 지정한 테스트가 성공했을 때만 출력에 나오는 정규식. `{test}`에 테스트 이름이 들어간다. 건너뛴 테스트나 다른 테스트의 출력과 일치하면 안 된다. 테스트 도구가 이름과 결과를 출력하지 않으면 `test_command`에서 결과 파일을 읽어 출력한다. |
 | `test_paths` | 테스트 파일 패턴. 나머지 변경은 구현으로 보고 되돌린다. `*`는 하위 폴더까지 포함한다. |
 | `forbidden_paths` | 바꾸면 안 되는 파일 패턴. 없으면 빈 배열로 둔다. |
 | `timeout_seconds` | 명령 한 번의 제한 시간 |
@@ -75,7 +77,7 @@ python3 <스킬>/verify.py check --task <작업 이름> --base <기준 커밋>
 - **Claude Code:** 새 서브에이전트로 실행한다. 대화를 이어받는 fork는 쓰지 않는다.
 - **Codex:** `codex exec --skip-git-repo-check -s workspace-write -C <검토 자료> "review.md를 읽고 그대로 수행하라."`
 
-검토가 끝나면 결과를 기록한다. 검토자가 쓴 `review.json`은 고치지 않는다.
+검토가 끝나면 결과를 기록한다. 검토자가 쓴 `review.json`은 고치지 않는다. `goal`과 `must_keep` 가운데 검토자가 확인하지 못한 조건이 있으면 지적이 없어도 미측정이다.
 
 ```bash
 python3 <스킬>/verify.py review --task <작업 이름> --packet <검토 자료>

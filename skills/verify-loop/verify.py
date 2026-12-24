@@ -21,7 +21,8 @@ EXIT = {PASS: 0, FAIL: 1, UNMEASURED: 2}
 REFUSED = 3
 SAME_CAUSE_LIMIT = 3
 
-CONFIG_KEYS = {"test_command", "suite_command", "ran_pattern", "test_paths", "forbidden_paths", "timeout_seconds"}
+CONFIG_KEYS = {"test_command", "suite_command", "ran_pattern", "passed_pattern", "test_paths", "forbidden_paths",
+               "timeout_seconds"}
 CRITERIA = {
     "goal": "",
     "must_keep": [],
@@ -65,6 +66,8 @@ def load_config(repo):
     missing = CONFIG_KEYS - config.keys()
     if missing:
         raise Refused(f"verify.json에 빠진 항목: {', '.join(sorted(missing))}")
+    if "{test}" not in config["passed_pattern"]:
+        raise Refused("passed_pattern에는 테스트 이름이 들어갈 {test}가 필요하다.")
     return config
 
 
@@ -79,6 +82,12 @@ def load_criteria(directory):
     if min(criteria["runs"]["before"], criteria["runs"]["after"]) < 1:
         raise Refused("반복 횟수는 1 이상이어야 한다.")
     return criteria
+
+
+def required_conditions(criteria):
+    """검토자가 빠짐없이 확인할 조건. 이름으로 검토 결과와 대조한다."""
+    keeps = {f"keep-{i}": keep for i, keep in enumerate(criteria.get("must_keep", []), 1)}
+    return {"goal": criteria["goal"], **keeps}
 
 
 def only_adds_tests(old, new):
@@ -119,6 +128,8 @@ def show(entry):
         print(f"  직전 회차 뒤에 바뀐 테스트: {', '.join(entry['tests_changed'])}")
     if entry.get("reason"):
         print(f"  기준 변경 또는 재개 이유: {entry['reason']}")
+    for scope in entry.get("not_checked", []):
+        print(f"  검토자가 확인하지 못한 범위: {scope}")
     print(f"  다음: {entry['next']}")
 
 
@@ -150,19 +161,34 @@ def execute(command, cwd, timeout, log):
     return code, log.read_text(encoding="utf-8", errors="replace")
 
 
-def classify(code, output, ran_pattern, expected_failure):
+def classify_suite(code, output, config):
     if code is None:
         return "시간 초과"
-    if not re.search(ran_pattern, output):
+    if not re.search(config["ran_pattern"], output):
         return "실행 안 됨"
-    if code == 0:
-        return "성공"
-    return "기대한 실패" if re.search(expected_failure, output) else "다른 실패"
+    return "성공" if code == 0 else "다른 실패"
+
+
+def classify(code, output, config, t):
+    """종료 코드만 믿지 않는다. 지정한 테스트가 성공했다는 기록이 있어야 성공이다."""
+    result = classify_suite(code, output, config)
+    # 이름 일부만 같은 다른 테스트와 섞이지 않게 앞뒤를 끊는다.
+    name = rf"(?<!\w){re.escape(t['test'])}(?!\w)"
+    passed = re.search(config["passed_pattern"].replace("{test}", name), output)
+    if result == "성공":
+        return "성공" if passed else "성공 기록 없음"
+    # 지정한 테스트가 성공했다면 실패한 것은 함께 실행된 다른 테스트다.
+    if result == "다른 실패" and not passed and re.search(t["expected_failure"], output):
+        return "기대한 실패"
+    return result
 
 
 def judge(before, after):
     """수정 전후 결과를 판정한다. (판정, 원인, 다음 행동)"""
-    unusable = {"시간 초과", "실행 안 됨"}
+    unusable = {"시간 초과", "실행 안 됨", "성공 기록 없음"}
+    if "성공 기록 없음" in after:
+        return (UNMEASURED, "지정한 테스트의 성공을 확인하지 못함",
+                "로그에서 테스트를 건너뛰었거나 다른 테스트를 실행했는지 본다. 실행됐다면 passed_pattern을 고친다.")
     if unusable & set(after):
         return UNMEASURED, "수정 후 테스트를 실행하지 못함", "로그를 보고 환경, 테스트, 기준 중 원인을 고친다."
     if "기대한 실패" in after:
@@ -175,23 +201,24 @@ def judge(before, after):
         return PASS, "테스트가 결함을 잡고 수정이 효과가 있음", "독립 검토를 받는다."
     if set(before) == {"성공"}:
         return FAIL, "테스트가 결함을 잡지 못함", "테스트를 고친다."
+    if unusable & set(before):
+        return UNMEASURED, "수정 전 테스트를 실행하지 못함", "로그를 보고 환경, 테스트, 기준 중 원인을 고친다."
     if len(set(before)) > 1:
         return UNMEASURED, "수정 전 결과가 일정하지 않음", "테스트가 결함을 항상 재현하게 고친다."
     return UNMEASURED, "수정 전 실패가 기대한 오류가 아님", "로그를 보고 환경, 테스트, 기준 중 원인을 고친다."
 
 
-def make_packet(repo, base, entry, criteria):
+def make_packet(repo, task, base, entry, criteria):
     """검토자에게 줄 자료. 커밋 메시지와 구현 대화가 섞이지 않게 git 이력을 뺀다."""
     packet = Path(tempfile.mkdtemp(prefix="verify-review-"))
     for name, commit in (("before", base), ("after", entry["change"])):
         checkout(repo, commit, packet / name)
         shutil.rmtree(packet / name / ".git")
     (packet / "change.diff").write_text(git(repo, "diff", "--no-renames", base, entry["change"]), encoding="utf-8")
-    shared = {"goal": criteria["goal"], "must_keep": criteria.get("must_keep", []),
-              "tests": [t["test"] for t in criteria["tests"]]}
+    shared = {"conditions": required_conditions(criteria), "tests": [t["test"] for t in criteria["tests"]]}
     (packet / "criteria.json").write_text(json.dumps(shared, ensure_ascii=False, indent=2), encoding="utf-8")
     (packet / "packet.json").write_text(
-        json.dumps({"round": entry["round"], "change": entry["change"]}), encoding="utf-8")
+        json.dumps({"task": task, "round": entry["round"], "change": entry["change"]}), encoding="utf-8")
     shutil.copy(HERE / "review.md", packet)
     return packet
 
@@ -262,21 +289,20 @@ def check(args):
                 for index in range(criteria["runs"][side]):
                     code, output = execute(command, work / side, config["timeout_seconds"],
                                            logs / f"{side}-{order}-{index + 1}.log")
-                    entry["runs"][t["test"]][side].append(
-                        classify(code, output, config["ran_pattern"], t["expected_failure"]))
+                    entry["runs"][t["test"]][side].append(classify(code, output, config, t))
         # 테스트마다 따로 판정하고 통과하지 못한 첫 결과를 쓴다. 하나가 잡았다고 나머지를 덮지 않는다.
         results = [judge(runs["before"], runs["after"]) for runs in entry["runs"].values()]
         verdict, cause, following = next((r for r in results if r[0] != PASS), results[0])
         if verdict == PASS:
             code, output = execute(config["suite_command"], work / "after", config["timeout_seconds"],
                                    logs / "suite.log")
-            suite = classify(code, output, config["ran_pattern"], r"(?!)")
+            suite = classify_suite(code, output, config)
             if suite == "다른 실패":
                 verdict, cause, following = FAIL, "기존 테스트가 실패함", "구현을 고친다."
             elif suite != "성공":
                 verdict, cause, following = UNMEASURED, f"기존 테스트: {suite}", "환경이나 설정을 고친다."
         if verdict == PASS:
-            entry["packet"] = str(make_packet(args.repo, base, entry, criteria))
+            entry["packet"] = str(make_packet(args.repo, args.task, base, entry, criteria))
             following = f"독립 검토를 받는다. 검토 자료: {entry['packet']}"
         else:
             following += f" 로그: {logs}"
@@ -295,8 +321,8 @@ def review(args):
     if last["basis"] != basis:
         raise Refused("기준이나 설정이 바뀌었다. check부터 다시 실행한다.")
     packet = json.loads((args.packet / "packet.json").read_text(encoding="utf-8"))
-    if (packet["round"], packet["change"]) != (last["round"], last["change"]):
-        raise Refused("이전 회차의 검토 자료다. 마지막 check의 자료로 다시 검토한다.")
+    if packet != {"task": args.task, "round": last["round"], "change": last["change"]}:
+        raise Refused("다른 작업이나 이전 회차의 검토 자료다. 마지막 check의 자료로 다시 검토한다.")
     path = args.packet / "review.json"
     if not path.exists():
         raise Refused(f"검토 결과가 없다: {path}")
@@ -304,6 +330,11 @@ def review(args):
     findings = result.get("findings")
     if not result.get("checked") or not isinstance(findings, list):
         raise Refused("검토 결과에 확인한 범위(checked)와 지적 목록(findings)이 필요하다.")
+    conditions = required_conditions(basis["criteria"])
+    answers = {name: result.get("conditions", {}).get(name, {}) for name in conditions}
+    for name, answer in answers.items():
+        if answer.get("status") not in ("확인함", "확인 못함") or not answer.get("how"):
+            raise Refused(f"필수 조건 {name}의 status(확인함, 확인 못함)와 how가 필요하다.")
     for finding in findings:
         if finding.get("status") not in ("재현됨", "재현 안 됨", "미확인"):
             raise Refused("지적의 status는 재현됨, 재현 안 됨, 미확인 중 하나다.")
@@ -315,9 +346,14 @@ def review(args):
     shutil.copy(path, saved)
     statuses = [finding["status"] for finding in findings]
     entry = {"round": number, "stage": "독립 검토", "base": last["base"], "change": last["change"],
-             "basis": basis, "review": saved.name}
+             "basis": basis, "review": saved.name, "not_checked": result.get("not_checked", [])}
+    unconfirmed = [name for name, answer in answers.items() if answer["status"] == "확인 못함"]
     if "재현됨" in statuses:
         entry.update(verdict=FAIL, cause="검토에서 결함이 재현됨", next=f"구현과 테스트를 고친다. 지적: {saved}")
+    elif unconfirmed:
+        missing = ", ".join(f"{conditions[name]} ({answers[name]['how']})" for name in unconfirmed)
+        entry.update(verdict=UNMEASURED, cause="필수 조건을 확인하지 못함",
+                     next=f"확인할 수 있게 고친 뒤 check부터 다시 하거나 사람에게 넘긴다. 조건: {missing}")
     elif "미확인" in statuses:
         entry.update(verdict=UNMEASURED, cause="확인하지 못한 지적이 남음",
                      next=f"지적을 재현하는 테스트를 추가하거나 사람에게 넘긴다. 지적: {saved}")
