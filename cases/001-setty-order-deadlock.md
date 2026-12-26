@@ -9,7 +9,7 @@
 | 흐름 버전 | 1차 확정 전. `7bc453c`에 검토 자료의 작업 이름 확인을 추가한 상태 |
 | 환경 | MySQL 8.4.11 Testcontainers, Java 21, macOS |
 | AI 참여 | 커밋에 표기가 없어 확인하지 못했다. |
-| 상태 | 실패. 세티 수정은 보류했다. |
+| 상태 | 실패. 남은 결함은 [케이스 002](002-setty-reorder-deadlock.md)에서 고쳤다. |
 
 ## 사용한 기준
 
@@ -45,7 +45,7 @@
 
 ## 그 뒤
 
-세티는 아직 수정하지 않았다. [흐름 수정 PR](https://github.com/kangrae-jo/ai-verification/pull/2)로 검증 루프를 먼저 고치고 같은 조건으로 다시 돌렸다.
+[흐름 수정 PR](https://github.com/kangrae-jo/ai-verification/pull/2)로 검증 루프를 먼저 고치고 같은 조건으로 다시 돌렸다. 그다음 [케이스 002](002-setty-reorder-deadlock.md)에서 남은 결함을 고쳤다.
 
 ## 재실행 비교
 
