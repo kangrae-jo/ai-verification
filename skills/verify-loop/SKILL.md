@@ -20,6 +20,7 @@ disable-model-invocation: true
   "suite_command": "python3 -m unittest -v",
   "ran_pattern": "Ran [1-9]\\d* test",
   "passed_pattern": "\\({test}\\) \\.\\.\\. ok",
+  "skipped_pattern": "\\((\\S+)\\) \\.\\.\\. skipped",
   "test_paths": ["tests/*"],
   "forbidden_paths": ["migrations/*"],
   "timeout_seconds": 600
@@ -35,6 +36,7 @@ disable-model-invocation: true
 | `test_paths` | 테스트 파일 패턴. 나머지 변경은 구현으로 보고 되돌린다. `*`는 하위 폴더까지 포함한다. |
 | `forbidden_paths` | 바꾸면 안 되는 파일 패턴. 없으면 빈 배열로 둔다. |
 | `timeout_seconds` | 명령 한 번의 제한 시간 |
+| `skipped_pattern` | 선택 항목. `suite_command` 출력에서 건너뛴 테스트마다 한 번 일치하는 정규식. 괄호로 묶은 부분을 이름으로 표시한다. 없으면 건너뛴 테스트를 확인하지 않았다고 표시한다. |
 | `setup_command` | 선택 항목. 의존성 설치처럼 테스트 전에 사본에서 한 번 실행할 명령 |
 
 ## 루프
@@ -49,7 +51,7 @@ python3 <스킬>/verify.py init --task <작업 이름>
 
 | 항목 | 내용 |
 |---|---|
-| `goal` | 성공 조건 |
+| `goal` | 성공 조건. 수량과 시작할 때의 데이터 상태를 함께 적는다. "서로 다른 매물의 주문이 모두 성공한다"는 몇 건까지인지, 주문 이력이 있는 매물도 포함하는지에 따라 판정이 갈린다. |
 | `must_keep` | 유지할 기존 동작 |
 | `tests` | 확인할 테스트 목록. 성공 조건마다 하나 이상 적는다. 테스트마다 따로 되돌려 보고 하나라도 결함을 못 잡으면 통과하지 못한다. |
 | `tests[].test` | 테스트 이름 |
@@ -77,7 +79,7 @@ python3 <스킬>/verify.py check --task <작업 이름> --base <기준 커밋>
 - **Claude Code:** 새 서브에이전트로 실행한다. 대화를 이어받는 fork는 쓰지 않는다.
 - **Codex:** `codex exec --skip-git-repo-check -s workspace-write -C <검토 자료> "review.md를 읽고 그대로 수행하라."`
 
-검토가 끝나면 결과를 기록한다. 검토자가 쓴 `review.json`은 고치지 않는다. `goal`과 `must_keep` 가운데 검토자가 확인하지 못한 조건이 있으면 지적이 없어도 미측정이다.
+검토가 끝나면 결과를 기록한다. 검토자가 쓴 `review.json`은 고치지 않는다. `goal`과 `must_keep` 가운데 검토자가 확인하지 못한 조건이 있으면 지적이 없어도 미측정이다. 검토자의 관찰(`observations`)은 판정을 바꾸지 않고 결과에 표시한다.
 
 ```bash
 python3 <스킬>/verify.py review --task <작업 이름> --packet <검토 자료>
@@ -103,6 +105,8 @@ python3 <스킬>/verify.py review --task <작업 이름> --packet <검토 자료
 - 검증한 커밋과 회차별 판정
 - AI가 주장한 것과 실제로 확인한 것
 - 회차 사이에 바뀐 테스트와 기준
+- 건너뛴 기존 테스트
+- 검토자의 관찰. 통과했더라도 고칠지는 사용자가 정한다.
 - 검토자가 확인한 범위와 확인하지 못한 범위
 
 ```bash
