@@ -68,6 +68,8 @@ def load_config(repo):
         raise Refused(f"verify.json에 빠진 항목: {', '.join(sorted(missing))}")
     if "{test}" not in config["passed_pattern"]:
         raise Refused("passed_pattern에는 테스트 이름이 들어갈 {test}가 필요하다.")
+    # 전체 테스트가 끝난 뒤에야 쓰므로 잘못된 정규식을 미리 걸러 낸다.
+    re.compile(config.get("skipped_pattern", ""))
     return config
 
 
@@ -124,10 +126,18 @@ def show(entry):
         print(f"  {test}")
         print(f"    수정 전: {', '.join(runs['before']) or '실행 안 함'}")
         print(f"    수정 후: {', '.join(runs['after']) or '실행 안 함'}")
+    if "skipped" in entry:
+        skipped = entry["skipped"]
+        if skipped is None:
+            print("  건너뛴 기존 테스트: 확인 안 함. verify.json에 skipped_pattern이 없다.")
+        else:
+            print(f"  건너뛴 기존 테스트 {len(skipped)}개: {', '.join(skipped)}" if skipped else "  건너뛴 기존 테스트: 없음")
     if entry.get("tests_changed"):
         print(f"  직전 회차 뒤에 바뀐 테스트: {', '.join(entry['tests_changed'])}")
     if entry.get("reason"):
         print(f"  기준 변경 또는 재개 이유: {entry['reason']}")
+    for observation in entry.get("observations", []):
+        print(f"  검토자의 관찰: {observation}")
     for scope in entry.get("not_checked", []):
         print(f"  검토자가 확인하지 못한 범위: {scope}")
     print(f"  다음: {entry['next']}")
@@ -167,6 +177,13 @@ def classify_suite(code, output, config):
     if not re.search(config["ran_pattern"], output):
         return "실행 안 됨"
     return "성공" if code == 0 else "다른 실패"
+
+
+def skipped_tests(output, config):
+    """건너뛴 테스트의 이름. 설정이 없으면 없다고 하지 않고 확인하지 않았다고 알린다."""
+    if not config.get("skipped_pattern"):
+        return None
+    return [match.group(match.lastindex or 0) for match in re.finditer(config["skipped_pattern"], output)]
 
 
 def classify(code, output, config, t):
@@ -297,6 +314,8 @@ def check(args):
             code, output = execute(config["suite_command"], work / "after", config["timeout_seconds"],
                                    logs / "suite.log")
             suite = classify_suite(code, output, config)
+            if suite in ("성공", "다른 실패"):
+                entry["skipped"] = skipped_tests(output, config)
             if suite == "다른 실패":
                 verdict, cause, following = FAIL, "기존 테스트가 실패함", "구현을 고친다."
             elif suite != "성공":
@@ -330,6 +349,8 @@ def review(args):
     findings = result.get("findings")
     if not result.get("checked") or not isinstance(findings, list):
         raise Refused("검토 결과에 확인한 범위(checked)와 지적 목록(findings)이 필요하다.")
+    if not isinstance(result.get("observations"), list):
+        raise Refused("검토 결과에 관찰 목록(observations)이 필요하다. 없으면 빈 배열로 둔다.")
     conditions = required_conditions(basis["criteria"])
     answers = {name: result.get("conditions", {}).get(name, {}) for name in conditions}
     for name, answer in answers.items():
@@ -346,7 +367,8 @@ def review(args):
     shutil.copy(path, saved)
     statuses = [finding["status"] for finding in findings]
     entry = {"round": number, "stage": "독립 검토", "base": last["base"], "change": last["change"],
-             "basis": basis, "review": saved.name, "not_checked": result.get("not_checked", [])}
+             "basis": basis, "review": saved.name, "observations": result["observations"],
+             "not_checked": result.get("not_checked", [])}
     unconfirmed = [name for name, answer in answers.items() if answer["status"] == "확인 못함"]
     if "재현됨" in statuses:
         entry.update(verdict=FAIL, cause="검토에서 결함이 재현됨", next=f"구현과 테스트를 고친다. 지적: {saved}")

@@ -51,6 +51,11 @@ SKIP_TEST = "import inspect\n" + GOOD_TEST.replace("    def test_over_stock(self
         if ("raise" in inspect.getsource(order)) == SKIP_WHEN_FIXED:
             self.skipTest("환경 없음")
 """)
+EXTERNAL_TEST = GOOD_TEST + """
+    @unittest.skip("외부 연동 환경 없음")
+    def test_external(self):
+        pass
+"""
 
 OVER_STOCK = {"test": "test_shop.OrderTest.test_over_stock", "expected_failure": "ValueError not raised"}
 REMAINING = {"test": "test_shop.OrderTest.test_remaining", "expected_failure": "ValueError not raised"}
@@ -202,6 +207,36 @@ class RevertTest(LoopCase):
         self.change(FIXED.replace("stock - quantity", "stock"), GOOD_TEST)
         self.assert_verdict(self.check(), "실패", "기존 테스트가 실패함")
 
+    def test_건너뛴_기존_테스트를_통과시키되_이름을_알린다(self):
+        self.write("verify.json", json.dumps({**self.config, "skipped_pattern": r"\((\S+)\) \.\.\. skipped"}))
+        self.change(FIXED, EXTERNAL_TEST)
+        self.assertEqual(self.check(), 0)
+        self.assertEqual(self.last()["skipped"], ["test_shop.OrderTest.test_external"])
+        self.assertIn("건너뛴 기존 테스트 1개: test_shop.OrderTest.test_external", self.output)
+        self.run_loop("status")
+        self.assertIn("test_shop.OrderTest.test_external", self.output)
+
+    def test_기존_테스트가_깨져도_건너뛴_테스트를_알린다(self):
+        self.write("verify.json", json.dumps({**self.config, "skipped_pattern": r"\((\S+)\) \.\.\. skipped"}))
+        self.change(FIXED.replace("stock - quantity", "stock"), EXTERNAL_TEST)
+        self.assert_verdict(self.check(), "실패", "기존 테스트가 실패함")
+        self.assertIn("건너뛴 기존 테스트 1개", self.output)
+
+    def test_건너뛴_테스트가_없는_것과_확인하지_않은_것을_구분한다(self):
+        self.change(FIXED, EXTERNAL_TEST)
+        self.assertEqual(self.check(), 0)
+        self.assertIn("건너뛴 기존 테스트: 확인 안 함", self.output)
+        self.write("verify.json", json.dumps({**self.config, "skipped_pattern": r"\((\S+)\) \.\.\. skipped"}))
+        self.change(FIXED, GOOD_TEST)
+        self.assertEqual(self.check("--reason", "시험"), 0)
+        self.assertIn("건너뛴 기존 테스트: 없음", self.output)
+
+    def test_잘못된_정규식은_테스트를_돌리기_전에_거부한다(self):
+        self.write("verify.json", json.dumps({**self.config, "skipped_pattern": "("}))
+        self.change(FIXED, GOOD_TEST)
+        self.assertEqual(self.check(), verify.REFUSED)
+        self.assertFalse((self.task / "logs").exists())
+
     def test_금지_영역을_바꾸면_실패다(self):
         self.write("migrations/1.sql", "DROP TABLE orders;")
         self.change(FIXED, GOOD_TEST)
@@ -289,11 +324,11 @@ class ReviewTest(LoopCase):
         self.check()
         return Path(self.last()["packet"])
 
-    def submit(self, packet, *findings, checked=("재고 경계값",), conditions=None, not_checked=()):
+    def submit(self, packet, *findings, checked=("재고 경계값",), conditions=None, not_checked=(), observations=[]):
         conditions = {"goal": CONFIRMED} if conditions is None else conditions
         (packet / "review.json").write_text(
             json.dumps({"conditions": conditions, "checked": list(checked), "not_checked": list(not_checked),
-                        "findings": list(findings)}), encoding="utf-8")
+                        "observations": observations, "findings": list(findings)}), encoding="utf-8")
         return self.run_loop("review", "--packet", packet)
 
     def test_검토_자료에_커밋_메시지와_이력이_없다(self):
@@ -338,6 +373,18 @@ class ReviewTest(LoopCase):
         self.assertEqual(self.submit(self.packet(), not_checked=["HTTP 전체 경로"]), 0)
         self.assertIn("HTTP 전체 경로", self.output)
 
+    def test_조건_위반이_아닌_관찰은_통과시키되_알린다(self):
+        self.assertEqual(self.submit(self.packet(), observations=["기존 테스트가 결함을 더는 잡지 못한다"]), 0)
+        self.assertIn("검토자의 관찰: 기존 테스트가 결함을 더는 잡지 못한다", self.output)
+        self.run_loop("status")
+        self.assertIn("기존 테스트가 결함을 더는 잡지 못한다", self.output)
+
+    def test_관찰_항목이_빠진_검토는_받지_않는다(self):
+        packet = self.packet()
+        for observations in (None, "없음"):
+            self.assertEqual(self.submit(packet, observations=observations), verify.REFUSED, observations)
+            self.assertIn("observations", self.output)
+
     def test_check_뒤에_기준을_늘리면_검토_전에_다시_검사한다(self):
         packet = self.packet()
         self.criteria(tests=[OVER_STOCK, REMAINING])
@@ -362,7 +409,8 @@ class ReviewTest(LoopCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(verify.main(["check", *repo, "--base", self.base]), 0)
         (packet / "review.json").write_text(
-            json.dumps({"conditions": {"goal": CONFIRMED}, "checked": ["경계값"], "findings": []}), encoding="utf-8")
+            json.dumps({"conditions": {"goal": CONFIRMED}, "checked": ["경계값"], "observations": [], "findings": []}),
+            encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(verify.main(["review", *repo, "--packet", str(packet)]), verify.REFUSED)
 
